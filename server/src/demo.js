@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import { config } from './config.js';
 import { users, sessions } from './store/index.js';
 
-export const DEMO_EMAIL = 'demo@interviewiq.app';
+// Every demo login gets its own throwaway account, so visitors never see each other's data
+// (CVs, transcripts) or share one AI quota. Accounts are marked with app_metadata.demo
+// (only the secret key can set app_metadata) and deleted after DEMO_TTL_MS.
+const DEMO_EMAIL_DOMAIN = 'demo.interviewiq.app';
+const LEGACY_DEMO_EMAIL = 'demo@interviewiq.app'; // the old shared account; removed by the cleanup
+const DEMO_TTL_MS = 24 * 60 * 60_000;
+const CLEANUP_EVERY_MS = 60 * 60_000;
 const DEMO_PROFILE = { name: 'Demo Student', university: 'University of Colombo' };
 const DEMO_DETAILS = {
   headline: 'Final-year Computer Science undergraduate',
@@ -10,60 +16,82 @@ const DEMO_DETAILS = {
   interests: ['Web Development', 'AI / Machine Learning'],
 };
 
+const newDemoEmail = () => `demo-${crypto.randomUUID()}@${DEMO_EMAIL_DOMAIN}`;
+
 /**
- * Logs in as the shared demo account and returns Supabase session tokens
- * ({ access_token, refresh_token }) for the browser to adopt.
- * The account (confirmed, with sample interview history) is created on first use.
+ * Creates a fresh demo account (confirmed, with sample interview history) and returns its
+ * Supabase session tokens ({ access_token, refresh_token }) for the browser to adopt.
  */
 export async function demoSession() {
   if (config.store === 'memory') {
-    const id = '00000000-0000-4000-8000-000000000001';
-    await setUp(id);
-    return { access_token: `test|${id}|${DEMO_EMAIL}`, refresh_token: null };
+    const id = crypto.randomUUID();
+    const email = newDemoEmail();
+    await setUp(id, email);
+    return { access_token: `test|${id}|${email}`, refresh_token: null };
   }
 
   const { createClient } = await import('@supabase/supabase-js');
   const { supabase: admin } = await import('./store/supabase.js');
+  removeExpiredDemoAccounts(admin).catch((err) => console.warn(`[demo] cleanup failed: ${err.message}`));
+
+  const email = newDemoEmail();
+  // Random and never stored: the visitor only ever gets the session tokens.
+  const password = crypto.randomBytes(32).toString('base64url');
+  const created = await admin.auth.admin.createUser({
+    email, password, email_confirm: true, user_metadata: DEMO_PROFILE, app_metadata: { demo: true },
+  });
+  if (created.error) throw new Error(`Could not create a demo account: ${created.error.message}`);
+  const id = created.data.user.id;
+
   // A separate, throwaway client: signing in on the admin client would make its
   // database calls run as the demo user instead of with the secret key.
-  const authClient = () => createClient(config.supabase.url, config.supabase.secretKey, {
+  const authClient = createClient(config.supabase.url, config.supabase.secretKey, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  // Password derived from the secret key: nobody needs to know it, and it is stable across restarts.
-  const password = crypto.createHmac('sha256', config.supabase.secretKey).update('interviewiq-demo').digest('base64url');
-
-  let res = await authClient().auth.signInWithPassword({ email: DEMO_EMAIL, password });
+  const res = await authClient.auth.signInWithPassword({ email, password });
   if (res.error) {
-    const created = await admin.auth.admin.createUser({ email: DEMO_EMAIL, password, email_confirm: true, user_metadata: DEMO_PROFILE });
-    if (created.error) {
-      // Exists already but with another password (e.g. the secret key was rotated): reset it.
-      const { data, error } = await admin.auth.admin.listUsers({ perPage: 1000 });
-      const existing = !error && data.users.find((u) => u.email === DEMO_EMAIL);
-      if (!existing) throw new Error(`Could not create the demo account: ${created.error.message}`);
-      const upd = await admin.auth.admin.updateUserById(existing.id, { password, email_confirm: true });
-      if (upd.error) throw new Error(`Could not reset the demo account: ${upd.error.message}`);
-    }
-    res = await authClient().auth.signInWithPassword({ email: DEMO_EMAIL, password });
-    if (res.error) throw new Error(`Demo login failed: ${res.error.message}`);
+    await admin.auth.admin.deleteUser(id).catch(() => {});
+    throw new Error(`Demo login failed: ${res.error.message}`);
   }
 
-  await setUp(res.data.user.id);
+  await setUp(id, email);
   return { access_token: res.data.session.access_token, refresh_token: res.data.session.refresh_token };
 }
 
-/** Create the demo profile and sample history the first time. */
-async function setUp(id) {
-  if (await users.byId(id)) return;
-  await users.ensure({ id, email: DEMO_EMAIL, ...DEMO_PROFILE });
+/** Create the demo profile and sample history. */
+async function setUp(id, email) {
+  await users.ensure({ id, email, ...DEMO_PROFILE });
   await users.update(id, DEMO_DETAILS);
   await seedDemoSessions(id);
+}
+
+/** Delete demo accounts older than DEMO_TTL_MS (profiles and sessions go with them: ON DELETE CASCADE). At most once an hour. */
+let lastCleanup = 0;
+async function removeExpiredDemoAccounts(admin) {
+  if (Date.now() - lastCleanup < CLEANUP_EVERY_MS) return;
+  lastCleanup = Date.now();
+  const cutoff = Date.now() - DEMO_TTL_MS;
+  const expired = [];
+  for (let page = 1; ; page++) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw error;
+    for (const u of data.users) {
+      const isDemo = u.app_metadata?.demo === true || u.email === LEGACY_DEMO_EMAIL;
+      if (isDemo && Date.parse(u.created_at) < cutoff) expired.push(u.id);
+    }
+    if (data.users.length < 1000) break;
+  }
+  for (const id of expired) {
+    const { error } = await admin.auth.admin.deleteUser(id);
+    if (error) console.warn(`[demo] could not delete expired demo account ${id}: ${error.message}`);
+  }
 }
 
 async function seedDemoSessions(userId) {
   const now = Date.now();
   const day = 86400000;
   const mk = (i, roleId, mode, overall, rel, str, dep, com, wpm, fillers) => ({
-    id: `demo-${userId.slice(0, 8)}-${i}`,
+    id: `demo-${userId}-${i}`,
     demo: true,
     roleId,
     mode,

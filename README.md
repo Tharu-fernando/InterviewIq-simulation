@@ -11,7 +11,7 @@ Requires **Node.js 20.12+**. Use **Chrome or Edge** for voice answers (Web Speec
 
 1. **Install:** `npm run install:all`
 2. **Keys:** copy `.env.example` → `.env` (public Supabase URL + publishable key for the browser) and `server/.env.example` → `server/.env` (Supabase secret key, optional `DEEPSEEK_API_KEY` or `ANTHROPIC_API_KEY`).
-3. **Database:** in the Supabase dashboard open **SQL Editor → New query** and run each file in [`supabase/migrations/`](supabase/migrations) in order (paste, then **Run**): `…_init.sql` creates the `profiles` and `sessions` tables with Row Level Security, `…_grants.sql` gives the API and logged-in users access to them.
+3. **Database:** in the Supabase dashboard open **SQL Editor → New query** and run each file in [`supabase/migrations/`](supabase/migrations) in order (paste, then **Run**): `…_init.sql` creates the `profiles` and `sessions` tables with Row Level Security, `…_grants.sql` gives the API full access and logged-in users read access to their own rows, and `…_read_only_clients.sql` removes direct write access on databases set up before that change.
 4. **Auth settings** (Supabase dashboard → Authentication → URL Configuration): set **Site URL** to where the app runs (`http://localhost:5173` in development) and add `http://localhost:5173/**` under **Redirect URLs** (plus your live address later, e.g. `https://your-app.com/**`). Email confirmation and password-reset links then come back to the right page.
 5. **Run:** `npm run dev:all` → API on :4000, app on http://localhost:5173 (Vite proxies `/api` to the API).
 

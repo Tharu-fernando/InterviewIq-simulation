@@ -48,8 +48,9 @@ export function conform(schema, value) {
 export function createEngine(askRaw) {
   const ask = async (opts) => conform(opts.schema, await askRaw({ system: SYSTEM, ...opts }));
 
-  async function generateQuestions({ roleId, mode, count = 5, difficulty = 'Junior', cvSkills = [], cvText = '' }) {
+  async function generateQuestions({ roleId, mode, count = 5, difficulty = 'Junior', cvSkills: rawSkills = [], cvText = '' }) {
     const role = getRole(roleId);
+    const cvSkills = rawSkills.filter((x) => typeof x === 'string').slice(0, 50).map((x) => x.slice(0, 80));
     const examples = getQuestionBank(roleId, mode).slice(0, 3)
       .map((q) => `- "${q.text}" → key points: ${q.keyPoints.join(', ')}`).join('\n');
     const hasCv = cvSkills.length > 0 || cvText.trim().length > 0;
