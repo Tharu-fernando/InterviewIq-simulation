@@ -1,0 +1,30 @@
+{
+  "name": "interviewiq",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "server": "npm --prefix server run dev",
+    "dev:all": "concurrently -n api,web -c cyan,magenta \"npm:server\" \"npm:dev\"",
+    "install:all": "npm install && npm --prefix server install",
+    "build": "vite build",
+    "start": "npm --prefix server start",
+    "test": "npm --prefix server test",
+    "preview": "vite preview",
+    "db": "npm --prefix server run db --"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "lucide-react": "^0.460.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "recharts": "^2.13.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^10.0.7",
+    "vite": "^5.4.11"
+  }
+}

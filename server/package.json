@@ -1,0 +1,25 @@
+{
+  "name": "interviewiq-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "dev": "node --watch-path=src --watch-path=.env src/index.js",
+    "start": "node src/index.js",
+    "test": "node --test test/",
+    "db": "node scripts/db.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
+    "@supabase/supabase-js": "^2.120.0",
+    "express": "^5.3.0",
+    "jose": "^6.2.19",
+    "mammoth": "^1.13.0",
+    "multer": "^2.5.0",
+    "unpdf": "^2.2.3"
+  }
+}

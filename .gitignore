@@ -1,0 +1,14 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Secrets: real keys live only in these files (see .env.example and server/.env.example)
+.env
+.env.local
+.env.*.local
+
+# Local data, logs and editor settings
+server/data/
+*.log
+.claude/settings.local.json
+.DS_Store
