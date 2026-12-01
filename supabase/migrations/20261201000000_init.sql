@@ -46,8 +46,8 @@ drop trigger if exists sessions_updated_at on public.sessions;
 create trigger sessions_updated_at before update on public.sessions
   for each row execute function public.set_updated_at();
 
--- Row Level Security. The API uses the secret key (which bypasses RLS) and checks ownership itself;
--- these policies make sure the public publishable key can only ever reach a user's own rows.
+-- Row Level Security. The API uses the secret key (which bypasses RLS) and checks ownership itself.
+-- Browsers only get read access to their own rows: every write goes through the API, which validates it.
 alter table public.profiles enable row level security;
 alter table public.sessions enable row level security;
 
@@ -55,12 +55,11 @@ drop policy if exists "Own profile: read" on public.profiles;
 create policy "Own profile: read" on public.profiles
   for select to authenticated using ((select auth.uid()) = id);
 drop policy if exists "Own profile: update" on public.profiles;
-create policy "Own profile: update" on public.profiles
-  for update to authenticated using ((select auth.uid()) = id) with check ((select auth.uid()) = id);
 
 drop policy if exists "Own sessions: all" on public.sessions;
-create policy "Own sessions: all" on public.sessions
-  for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+drop policy if exists "Own sessions: read" on public.sessions;
+create policy "Own sessions: read" on public.sessions
+  for select to authenticated using ((select auth.uid()) = user_id);
 
 -- Signed-out visitors get no access at all.
 revoke all on public.profiles, public.sessions from anon;

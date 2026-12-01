@@ -5,9 +5,10 @@
 -- The API server (secret key = service_role). It bypasses RLS and filters by user itself.
 grant select, insert, update, delete on public.profiles, public.sessions to service_role;
 
--- Logged-in users (publishable key + their own token). RLS policies limit them to their own rows.
-grant select, update on public.profiles to authenticated;
-grant select, insert, update, delete on public.sessions to authenticated;
+-- Logged-in users (publishable key + their own token): read-only, and RLS limits them to their own rows.
+-- All writes go through the API so its validation and size limits can't be skipped.
+grant select on public.profiles, public.sessions to authenticated;
+revoke insert, update, delete on public.profiles, public.sessions from authenticated;
 
 -- Signed-out visitors: nothing.
 revoke all on public.profiles, public.sessions from anon;

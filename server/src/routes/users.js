@@ -3,12 +3,16 @@ import multer from 'multer';
 import { users, toPublicUser } from '../store/index.js';
 import { requireAuth } from '../lib/auth.js';
 import { HttpError, v } from '../lib/http.js';
+import { rateLimit } from '../lib/rateLimit.js';
 import { extractCvText } from '../lib/cv.js';
 import { extractCvSkills } from '../ai/index.js';
 import { ROLE_IDS } from '../data/roles.js';
 
 const router = Router();
 router.use(requireAuth);
+
+// Each upload runs an AI call (skill extraction), so cap it per user.
+const cvLimiter = rateLimit({ windowMs: 60 * 60_000, max: 10, key: (req) => req.user.id, message: 'Too many CV uploads. Please try again later.' });
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 
@@ -32,7 +36,7 @@ router.patch('/me', async (req, res) => {
 });
 
 /** Upload a CV (PDF, DOCX or TXT). The text is extracted and kept server-side to personalise questions. */
-router.post('/me/cv', upload.single('cv'), async (req, res) => {
+router.post('/me/cv', cvLimiter, upload.single('cv'), async (req, res) => {
   if (!req.file) throw new HttpError(400, 'Please choose a CV file to upload.');
   const text = await extractCvText(req.file);
   const meta = { name: req.file.originalname, size: req.file.size, uploadedAt: new Date().toISOString(), parsed: text.length > 0 };
