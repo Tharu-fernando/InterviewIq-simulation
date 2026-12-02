@@ -1,83 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createSpeechSession } from '../utils/speechSession.js';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 
 /**
  * Browser speech-to-text using the Web Speech API (Chrome / Edge / Safari).
- * Collects timestamps of recognised chunks so we can estimate long pauses.
- * For production-grade accuracy, send the recorded audio to a backend STT (e.g. Whisper, Google STT).
+ * Keeps listening for the whole answer, even though browsers end each recognition session
+ * after silence or about a minute (see utils/speechSession.js). Also collects timestamps of
+ * recognised chunks so long pauses can be estimated.
+ *
+ * `error` is set when listening stopped and can't continue:
+ * 'not-allowed' | 'service-not-allowed' | 'audio-capture' | 'language-not-supported' | 'network' | 'stopped'.
  */
 export default function useSpeechRecognition({ lang = 'en-US' } = {}) {
   const [listening, setListening] = useState(false);
   const [finalText, setFinalText] = useState('');
   const [interim, setInterim] = useState('');
   const [error, setError] = useState(null);
-  const recRef = useRef(null);
-  const wantRef = useRef(false);
-  const timesRef = useRef([]);
-  const confRef = useRef([]);
-  const finalRef = useRef('');
+  const sessionRef = useRef(null);
 
   useEffect(() => {
-    if (!SR) return;
-    const rec = new SR();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = lang;
-
-    rec.onresult = (e) => {
-      let interimStr = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const res = e.results[i];
-        if (res.isFinal) {
-          finalRef.current = `${finalRef.current} ${res[0].transcript.trim()}`.trim();
-          if (res[0].confidence) confRef.current.push(res[0].confidence);
-          timesRef.current.push(Date.now());
-        } else {
-          interimStr += res[0].transcript;
-          timesRef.current.push(Date.now());
-        }
-      }
-      setFinalText(finalRef.current);
-      setInterim(interimStr);
-    };
-    rec.onerror = (e) => {
-      if (e.error !== 'no-speech' && e.error !== 'aborted') setError(e.error);
-    };
-    rec.onend = () => {
-      // Chrome stops after silence – restart while the user is still answering.
-      if (wantRef.current) {
-        try { rec.start(); } catch { /* already started */ }
-      } else setListening(false);
-    };
-    recRef.current = rec;
-    return () => { wantRef.current = false; try { rec.abort(); } catch { /* noop */ } };
+    if (!SR) return undefined;
+    const session = createSpeechSession({
+      SR,
+      lang,
+      onUpdate: (s) => { setFinalText(s.finalText); setInterim(s.interim); },
+      onError: (code) => { setError(code); setListening(false); },
+    });
+    sessionRef.current = session;
+    return () => session.abort();
   }, [lang]);
 
   const start = useCallback(() => {
-    if (!recRef.current) return;
-    finalRef.current = '';
-    timesRef.current = [Date.now()];
-    confRef.current = [];
-    setFinalText('');
-    setInterim('');
+    if (!sessionRef.current) return;
     setError(null);
-    wantRef.current = true;
-    try { recRef.current.start(); } catch { /* noop */ }
+    sessionRef.current.start();
     setListening(true);
   }, []);
 
   const stop = useCallback(() => {
-    wantRef.current = false;
-    try { recRef.current?.stop(); } catch { /* noop */ }
     setListening(false);
-    // include whatever interim text is still on screen when stopping
-    const text = `${finalRef.current} ${interimRef.current || ''}`.trim();
-    return { transcript: text, resultTimes: [...timesRef.current, Date.now()], confidences: [...confRef.current] };
+    if (!sessionRef.current) return { transcript: '', resultTimes: [], confidences: [] };
+    return sessionRef.current.stop();
   }, []);
-
-  const interimRef = useRef('');
-  useEffect(() => { interimRef.current = interim; }, [interim]);
 
   return { supported: !!SR, listening, finalText, interim, error, start, stop };
 }

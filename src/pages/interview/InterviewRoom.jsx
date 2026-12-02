@@ -16,6 +16,16 @@ import useApiData from '../../hooks/useApiData.js';
 import { PageLoader, PageError } from '../../components/PageState.jsx';
 
 const MAX_ANSWER_SEC = 180;
+
+// Shown when the browser's speech recognition stops and can't continue (see hooks/useSpeechRecognition.js).
+const SPEECH_ERRORS = {
+  'not-allowed': 'Microphone access is blocked for this site. Allow it in the browser’s address bar, or switch to typing.',
+  'service-not-allowed': 'This browser doesn’t allow speech recognition here. Use Chrome or Edge, or switch to typing.',
+  'audio-capture': 'No microphone was found. Plug one in or check your sound settings, or switch to typing.',
+  'language-not-supported': 'Speech recognition isn’t available for this language. Please switch to typing.',
+  network: 'Speech recognition needs an internet connection and couldn’t reach the browser’s speech service. What you said so far is kept — finish your answer, or switch to typing.',
+  stopped: 'Speech recognition stopped unexpectedly. What you said so far is kept — finish your answer, or switch to typing.',
+};
 const SINGLE_FILLERS = new Set(FILLER_WORDS.filter((f) => !f.includes(' ')));
 
 export default function InterviewRoom() {
@@ -80,6 +90,11 @@ function InterviewRoomView({ session }) {
     if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
   }, [sr.finalText, sr.interim]);
 
+  // Tell the student straight away if listening stops mid-answer.
+  useEffect(() => {
+    if (sr.error && phase === 'recording') setMicError(SPEECH_ERRORS[sr.error] || SPEECH_ERRORS.stopped);
+  }, [sr.error, phase]);
+
   const liveText = `${sr.finalText} ${sr.interim}`.trim();
   const live = useMemo(() => {
     const words = countWords(liveText);
@@ -142,9 +157,20 @@ function InterviewRoomView({ session }) {
       const rec = await recorder.stop();
       transcript = skip ? '' : res.transcript;
       audioUrl = rec.url;
+      if (!skip && !transcript) {
+        // Nothing was recognised: don't submit an empty answer (it would score 0).
+        setMicError(sr.error ? SPEECH_ERRORS[sr.error] || SPEECH_ERRORS.stopped
+          : 'No speech was captured for this answer. Check that your microphone is on and not muted, then answer again — or switch to typing.');
+        setPhase('ready');
+        return;
+      }
       if (transcript) speech = analyzeSpeech({ transcript, durationSec: rec.durationSec, resultTimes: res.resultTimes, confidences: res.confidences });
     } else {
       transcript = skip ? '' : typed.trim();
+      if (!skip && !transcript) {
+        setMicError('Type your answer first, or press Skip to move on.');
+        return; // stay in the answer box
+      }
     }
 
     const part = { prompt: prompt.text, isFollowUp: prompt.isFollowUp, transcript, speech, audioUrl, durationSec: Math.round(durationSec) };
