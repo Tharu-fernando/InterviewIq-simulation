@@ -15,7 +15,13 @@ import useSpeechSynthesis from '../../hooks/useSpeechSynthesis.js';
 import useApiData from '../../hooks/useApiData.js';
 import { PageLoader, PageError } from '../../components/PageState.jsx';
 
-const MAX_ANSWER_SEC = 180;
+const MAX_ANSWER_SEC = 180; // answers are submitted automatically at 3 minutes
+const WRAP_UP_SEC = 120; // after 2 minutes of speaking, Ava gently suggests wrapping up
+const WRAP_UP_NOTES = [
+  'That’s a really good amount of detail. You can start wrapping up whenever you’re ready.',
+  'Thanks, that’s plenty to go on. Feel free to finish your point and stop there.',
+  'Great, I’ve got a clear picture. You can wrap up in your own time.',
+];
 
 // Shown when the browser's speech recognition stops and can't continue (see hooks/useSpeechRecognition.js).
 const SPEECH_ERRORS = {
@@ -56,6 +62,9 @@ function InterviewRoomView({ session }) {
   const [answerSec, setAnswerSec] = useState(0);
   const [micError, setMicError] = useState('');
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [wrapUpNote, setWrapUpNote] = useState('');
+  const wrapUpGiven = useRef(false);
+  const phaseRef = useRef(phase);
   const startedAt = useRef(null);
   const answerStart = useRef(0);
   const transcriptRef = useRef(null);
@@ -85,6 +94,24 @@ function InterviewRoomView({ session }) {
     if (phase === 'recording' && answerSec >= MAX_ANSWER_SEC) submitAnswer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answerSec]);
+
+  useEffect(() => { phaseRef.current = phase; }, [phase]);
+
+  // A long spoken answer: Ava kindly says it's fine to wrap up (once per answer). Listening pauses
+  // while she talks so her words don't end up in the transcript, then carries on.
+  useEffect(() => {
+    if (phase !== 'recording' || textMode || wrapUpGiven.current || answerSec < WRAP_UP_SEC) return;
+    wrapUpGiven.current = true;
+    const note = WRAP_UP_NOTES[qIndex % WRAP_UP_NOTES.length];
+    setWrapUpNote(note);
+    if (!voiceOn || !tts.supported) return;
+    sr.pause();
+    // Some browsers occasionally never report the end of speech: never stay paused for more than 12 s.
+    Promise.race([tts.speak(note, { enabled: true }), new Promise((r) => setTimeout(r, 12_000))]).then(() => {
+      if (phaseRef.current === 'recording') sr.resume();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answerSec, phase, textMode]);
 
   useEffect(() => {
     if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
@@ -132,6 +159,8 @@ function InterviewRoomView({ session }) {
 
   const startAnswer = async () => {
     setMicError('');
+    setWrapUpNote('');
+    wrapUpGiven.current = false;
     answerStart.current = Date.now();
     setAnswerSec(0);
     if (!textMode) {
@@ -151,8 +180,10 @@ function InterviewRoomView({ session }) {
     let speech = null;
     let audioUrl = null;
     const durationSec = (Date.now() - answerStart.current) / 1000;
+    setWrapUpNote('');
 
     if (phase === 'recording' && !textMode) {
+      if (tts.speaking) tts.cancel(); // stopped while Ava was giving her wrap-up note
       const res = sr.stop();
       const rec = await recorder.stop();
       transcript = skip ? '' : res.transcript;
@@ -164,7 +195,12 @@ function InterviewRoomView({ session }) {
         setPhase('ready');
         return;
       }
-      if (transcript) speech = analyzeSpeech({ transcript, durationSec: rec.durationSec, resultTimes: res.resultTimes, confidences: res.confidences });
+      if (transcript) speech = analyzeSpeech({
+        transcript,
+        durationSec: Math.max(1, rec.durationSec - (res.pausedSec || 0)), // Ava's note isn't speaking time
+        resultTimes: res.resultTimes,
+        confidences: res.confidences,
+      });
     } else {
       transcript = skip ? '' : typed.trim();
       if (!skip && !transcript) {
@@ -251,7 +287,9 @@ function InterviewRoomView({ session }) {
   };
 
   const retry = async () => {
+    if (tts.speaking) tts.cancel();
     if (!textMode) { sr.stop(); await recorder.stop(); }
+    setWrapUpNote('');
     setTyped('');
     setPhase('ready');
   };
@@ -295,7 +333,8 @@ function InterviewRoomView({ session }) {
           <div className={`ai-orb ${orbClass}`}><Bot size={54} color="#fff" /></div>
           <div>
             <div className="subtle" style={{ marginBottom: 8 }}>
-              {phase === 'speaking' ? 'Ava is speaking…' : phase === 'thinking' ? 'Ava is thinking…' : phase === 'recording' ? 'Listening…' : 'Ava · AI Interviewer'}
+              {phase === 'speaking' || (phase === 'recording' && tts.speaking) ? 'Ava is speaking…'
+                : phase === 'thinking' ? 'Ava is thinking…' : phase === 'recording' ? 'Listening…' : 'Ava · AI Interviewer'}
             </div>
             {phase === 'intro' ? (
               <>
@@ -310,6 +349,9 @@ function InterviewRoomView({ session }) {
             )}
           </div>
 
+          {phase === 'recording' && wrapUpNote && (
+            <div className="notice fade-in"><Bot size={16} style={{ flexShrink: 0 }} /> <span><strong>Ava:</strong> {wrapUpNote}</span></div>
+          )}
           {micError && <div className="notice warn"><AlertTriangle size={16} /> {micError}</div>}
           {!sr.supported && phase !== 'intro' && (
             <div className="notice warn"><AlertTriangle size={16} style={{ flexShrink: 0 }} /> Speech recognition isn’t supported in this browser. Use Chrome or Edge for voice answers — typing mode is enabled.</div>
@@ -361,7 +403,12 @@ function InterviewRoomView({ session }) {
                 ) : (
                   <div style={{ textAlign: 'center' }}>
                     <button className="mic-btn recording" onClick={() => submitAnswer()} aria-label="Stop and submit"><Square size={26} fill="#fff" /></button>
-                    <div className="subtle" style={{ marginTop: 8 }}>{formatDuration(answerSec)} / {formatDuration(MAX_ANSWER_SEC)}</div>
+                    <div className="subtle" style={{ marginTop: 8 }}>
+                      {formatDuration(answerSec)} / {formatDuration(MAX_ANSWER_SEC)}
+                      {MAX_ANSWER_SEC - answerSec <= 15 && (
+                        <span style={{ color: 'var(--warning, #f59e0b)', fontWeight: 600 }}> · {Math.max(0, MAX_ANSWER_SEC - answerSec)}s left</span>
+                      )}
+                    </div>
                   </div>
                 )}
                 {!textMode && (

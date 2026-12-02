@@ -40,9 +40,13 @@ export default function useSpeechRecognition({ lang = 'en-US' } = {}) {
 
   const stop = useCallback(() => {
     setListening(false);
-    if (!sessionRef.current) return { transcript: '', resultTimes: [], confidences: [] };
+    if (!sessionRef.current) return { transcript: '', resultTimes: [], confidences: [], pausedSec: 0 };
     return sessionRef.current.stop();
   }, []);
 
-  return { supported: !!SR, listening, finalText, interim, error, start, stop };
+  // Briefly stop listening (e.g. while the interviewer talks) without ending the answer.
+  const pause = useCallback(() => sessionRef.current?.pause(), []);
+  const resume = useCallback(() => sessionRef.current?.resume(), []);
+
+  return { supported: !!SR, listening, finalText, interim, error, start, stop, pause, resume };
 }

@@ -38,6 +38,12 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
   let lastError = null;
   let restartTimer = null;
   let watchdog = null;
+  let paused = false; // listening paused on purpose (e.g. while the interviewer speaks)
+  let pausedAt = 0;
+  let pausedTotal = 0; // ms spent paused during this answer
+
+  // Timestamps exclude paused time, so a pause doesn't look like a long silence in the speech metrics.
+  const clock = () => now() - pausedTotal - (paused ? now() - pausedAt : 0);
 
   const emit = () => onUpdate({ finalText, interim });
 
@@ -46,7 +52,7 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
     const pending = interim.trim();
     if (pending) {
       finalText = `${finalText} ${pending}`.trim();
-      times.push(now());
+      times.push(clock());
     }
     interim = '';
   };
@@ -68,7 +74,7 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
 
   function spawn() {
     restartTimer = null;
-    if (!wanted) return;
+    if (!wanted || paused) return;
     // Only one recognizer may hold the microphone: make sure the previous one is gone.
     try { rec?.abort(); } catch { /* already ended */ }
     const r = new SR();
@@ -92,7 +98,7 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
         } else {
           interimStr += res[0].transcript;
         }
-        times.push(now());
+        times.push(clock());
       }
       interim = interimStr;
       heardSinceStart = true;
@@ -137,9 +143,11 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
       try { rec?.abort(); } catch { /* not running */ }
       rec = null;
       running = false;
+      paused = false;
+      pausedTotal = 0;
       finalText = '';
       interim = '';
-      times = [now()];
+      times = [clock()];
       confidences = [];
       failedRestarts = 0;
       wanted = true;
@@ -147,12 +155,39 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
       spawn();
       // Safety net: if a session died without firing `onend`, start a new one.
       watchdog = timers.setInterval(() => {
-        if (wanted && !running && !restartTimer) spawn();
+        if (wanted && !paused && !running && !restartTimer) spawn();
       }, WATCHDOG_MS);
+    },
+
+    /**
+     * Stop listening for a moment without ending the answer, e.g. while the interviewer speaks,
+     * so their voice isn't transcribed as part of the answer. Words heard so far are kept.
+     */
+    pause() {
+      if (!wanted || paused) return;
+      paused = true;
+      pausedAt = now();
+      if (restartTimer) timers.clearTimeout(restartTimer);
+      restartTimer = null;
+      const r = rec;
+      rec = null; // ignore anything the old recognizer still reports
+      running = false;
+      try { r?.abort(); } catch { /* not running */ }
+      commitInterim();
+      emit();
+    },
+
+    /** Continue listening after pause(), with a fresh recognizer. */
+    resume() {
+      if (!paused) return;
+      pausedTotal += now() - pausedAt;
+      paused = false;
+      if (wanted) spawn();
     },
 
     /** Stops listening and returns everything heard during this answer. */
     stop() {
+      if (paused) { pausedTotal += now() - pausedAt; paused = false; }
       wanted = false;
       clearTimers();
       const r = rec;
@@ -161,7 +196,12 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
       try { r?.stop(); } catch { /* not running */ }
       commitInterim();
       emit();
-      return { transcript: finalText, resultTimes: [...times, now()], confidences: [...confidences] };
+      return {
+        transcript: finalText,
+        resultTimes: [...times, clock()],
+        confidences: [...confidences],
+        pausedSec: Math.round(pausedTotal / 1000), // time listening was paused (not speaking time)
+      };
     },
 
     /** Stops without keeping anything (e.g. component unmount). */
@@ -175,5 +215,6 @@ export function createSpeechSession({ SR, lang = 'en-US', onUpdate = () => {}, o
     },
 
     get listening() { return wanted; },
+    get paused() { return paused; },
   };
 }

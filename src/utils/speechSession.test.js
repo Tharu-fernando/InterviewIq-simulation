@@ -172,3 +172,41 @@ test('stop() includes words still being recognised, and nothing restarts afterwa
   timers.tick(10000);
   assert.equal(sr.instances.length, 1);
 });
+
+test('pause() while the interviewer speaks: her words are not transcribed, listening resumes afterwards', () => {
+  const { timers, sr, session } = setup();
+  session.start();
+  timers.tick(1000);
+  sayFinal(sr.latest(), 'we deployed it on AWS');
+  sayInterim(sr.latest(), 'and monitored');
+  const beforePause = sr.latest();
+  session.pause();
+  assert.equal(session.paused, true);
+  assert.ok(beforePause.aborted, 'microphone released while Ava talks');
+  sayFinal(beforePause, 'that is a really good amount of detail'); // Ava's voice picked up: must be ignored
+  timers.tick(6000); // Ava speaks for 6 s; the watchdog must not restart listening meanwhile
+  assert.equal(sr.instances.length, 1);
+  session.resume();
+  assert.equal(sr.instances.length, 2, 'fresh recognizer after the note');
+  timers.tick(1000);
+  sayFinal(sr.latest(), 'the error rates');
+  const { transcript, resultTimes, pausedSec } = session.stop();
+  assert.equal(transcript, 'we deployed it on AWS and monitored the error rates');
+  assert.equal(pausedSec, 6);
+  const gaps = resultTimes.slice(1).map((t, i) => t - resultTimes[i]);
+  assert.ok(Math.max(...gaps) < 2500, 'the 6 s note does not count as a long pause');
+});
+
+test('stop() while paused returns the answer without starting a new recognizer', () => {
+  const { timers, sr, session } = setup();
+  session.start();
+  sayFinal(sr.latest(), 'short answer');
+  session.pause();
+  timers.tick(2000);
+  const { transcript, pausedSec } = session.stop();
+  assert.equal(transcript, 'short answer');
+  assert.equal(pausedSec, 2);
+  session.resume(); // e.g. Ava finished talking after the student pressed submit
+  timers.tick(5000);
+  assert.equal(sr.instances.length, 1);
+});
